@@ -1,0 +1,12 @@
+Lowy Concert Hall
+作者：scanthecity
+原作：https://superspl.at/scene/f28ab3d3
+许可：CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/
+模型沿用发布页的网页精度与色彩数据。
+
+指挥台合成版（conductor.sog）移除了台上的高脚椅，加入用户提供的 Remy 人物扫描。conductor.jpg 为合成场景截图。
+
+早期八小节运镜样品使用用户提供的《欢乐颂》钢琴版与交响版。
+
+当前六小节演奏版沿用 v0.5 的剪辑位置与每分钟 112 拍的时间轴。钢琴来自 Jack_I_E 的《Ode to Joy Piano》（CC0），经过移调与对拍。中段由用户提供的交响录音伴奏，四声部无词合唱使用系统 Choir Aahs 采样音色编配。末段回到钢琴。

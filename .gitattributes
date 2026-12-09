@@ -1,0 +1,14 @@
+# 二进制文件不做换行转换
+*.bin binary
+*.part1 binary
+*.part2 binary
+*.jpg binary
+*.whl binary
+*.zip binary
+*.splat binary
+
+# 启动器与脚本的换行约定
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.command text eol=lf
+*.sh text eol=lf

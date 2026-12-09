@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>6DoF 实时姿态 · T5 + MPU</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e;
+    --x:#ff6b6b; --y:#51cf66; --z:#4dabf7; --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
+    font:13px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+  .app{display:grid;grid-template-columns:1fr 380px;grid-template-rows:auto 1fr;height:100vh}
+  header{grid-column:1/3;display:flex;align-items:center;gap:16px;padding:10px 16px;
+    border-bottom:1px solid var(--line);background:var(--panel)}
+  header h1{font-size:15px;margin:0;font-weight:600}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;
+    background:#21262d;border:1px solid var(--line);font-variant-numeric:tabular-nums}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+  .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
+  .spacer{flex:1}
+  button{background:#21262d;color:var(--fg);border:1px solid var(--line);border-radius:6px;
+    padding:5px 12px;cursor:pointer;font:inherit}
+  button:hover{border-color:var(--dim)}
+  kbd{font:11px ui-monospace,Menlo,monospace;background:#0d1117;border:1px solid var(--line);
+    border-radius:4px;padding:0 4px;margin-left:4px;color:var(--dim)}
+  #view{position:relative;min-height:0}
+  #view canvas{display:block;width:100%;height:100%}
+  .hud{position:absolute;left:14px;top:12px;font:12px ui-monospace,Menlo,monospace;
+    background:rgba(13,17,23,.72);border:1px solid var(--line);border-radius:8px;padding:8px 10px;
+    pointer-events:none}
+  .hud b{display:inline-block;width:46px;color:var(--dim);font-weight:400}
+  .calib{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+    background:rgba(13,17,23,.6);font-size:18px;pointer-events:none}
+  .calib.on{display:flex}
+  aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:12px;
+    display:flex;flex-direction:column;gap:12px}
+  .card{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px}
+  .card h3{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--dim);letter-spacing:.02em}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-variant-numeric:tabular-nums}
+  .val{background:#0d1117;border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+  .val .k{font-size:11px;color:var(--dim)}
+  .val .v{font:600 15px ui-monospace,Menlo,monospace}
+  .cx{color:var(--x)} .cy{color:var(--y)} .cz{color:var(--z)}
+  canvas.plot{width:100%;height:120px;display:block}
+  .legend{display:flex;gap:12px;font-size:11px;color:var(--dim);margin-top:4px}
+  .legend span::before{content:"";display:inline-block;width:10px;height:2px;margin-right:4px;
+    vertical-align:middle;background:currentColor}
+  .note{font-size:12px;color:var(--dim)}
+  .bar{height:6px;background:#21262d;border-radius:3px;overflow:hidden;margin-top:4px}
+  .bar i{display:block;height:100%;background:var(--ok);width:0;transition:width .1s}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>6DoF 实时姿态</h1>
+    <span class="pill"><span class="dot" id="dot"></span><span id="conn">连接中…</span></span>
+    <span class="pill" id="chip">芯片 —</span>
+    <span class="pill">采样 <b id="rate">0</b>&nbsp;Hz</span>
+    <span class="pill">帧 <b id="seq">0</b></span>
+    <span class="spacer"></span>
+    <button id="btnCalib">重新校零<kbd>C</kbd></button>
+    <button id="btnYaw">偏航归零<kbd>R</kbd></button>
+    <button id="btnPause">暂停曲线<kbd>空格</kbd></button>
+  </header>
+
+  <section id="view">
+    <div class="hud" id="hud">
+      <div><b>Roll</b><span id="hR">0.0</span>°</div>
+      <div><b>Pitch</b><span id="hP">0.0</span>°</div>
+      <div><b>Yaw</b><span id="hY">0.0</span>° <span style="color:var(--dim)">(会漂)</span></div>
+      <div><b>|a|</b><span id="hA">0.00</span> g</div>
+    </div>
+    <div class="calib" id="calib">保持静止，正在校零陀螺…</div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h3>加速度（g）</h3>
+      <div class="grid3">
+        <div class="val"><div class="k cx">ax</div><div class="v" id="ax">0.000</div></div>
+        <div class="val"><div class="k cy">ay</div><div class="v" id="ay">0.000</div></div>
+        <div class="val"><div class="k cz">az</div><div class="v" id="az">0.000</div></div>
+      </div>
+      <canvas class="plot" id="plotA"></canvas>
+      <div class="legend"><span class="cx">x</span><span class="cy">y</span><span class="cz">z</span>
+        <span style="margin-left:auto">±2 g，最近 6 秒</span></div>
+    </div>
+
+    <div class="card">
+      <h3>角速度（°/s）</h3>
+      <div class="grid3">
+        <div class="val"><div class="k cx">gx</div><div class="v" id="gx">0.0</div></div>
+        <div class="val"><div class="k cy">gy</div><div class="v" id="gy">0.0</div></div>
+        <div class="val"><div class="k cz">gz</div><div class="v" id="gz">0.0</div></div>
+      </div>
+      <canvas class="plot" id="plotG"></canvas>
+      <div class="legend"><span class="cx">x</span><span class="cy">y</span><span class="cz">z</span>
+        <span style="margin-left:auto">自动量程，最近 6 秒</span></div>
+    </div>
+
+    <div class="card">
+      <h3>挥动强度（|ω|）</h3>
+      <div class="note">合角速度 <b id="wmag">0</b> °/s　峰值 <b id="wpeak">0</b> °/s</div>
+      <div class="bar"><i id="wbar"></i></div>
+      <div class="note" style="margin-top:6px">满条 = 600 °/s。挥一下看能到多少，
+        作为以后四向判定阈值（任务单是 100 °/s 径向）的参考。</div>
+    </div>
+
+    <div class="card">
+      <h3>说明</h3>
+      <div class="note">
+        · 数据来自板子出厂固件，约 50 Hz；之后刷自己固件可到 200 Hz。<br>
+        · Roll / Pitch 用加速度计修正，不会漂。<br>
+        · Yaw 只有陀螺积分（6 轴没有磁力计），会慢慢漂，按 <kbd>R</kbd> 归零。<br>
+        · 连上后会自动静置校零 1 秒，期间别动板子。<br>
+        · 拖动画面可旋转视角，滚轮缩放。
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script type="module">
+import * as THREE from "/vendor/three.module.js";
+
+/* ---------------- 3D 场景 ---------------- */
+const view = document.getElementById("view");
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+view.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1117);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x223344, 1.0));
+const key = new THREE.DirectionalLight(0xffffff, 1.4); key.position.set(4,6,5); scene.add(key);
+
+const grid = new THREE.GridHelper(10, 20, 0x30363d, 0x1c2128); grid.position.y = -1.2; scene.add(grid);
+
+/* 世界坐标轴（细，淡） */
+const worldAxes = new THREE.AxesHelper(1.6); worldAxes.material.transparent = true;
+worldAxes.material.opacity = .25; worldAxes.position.y = -1.19; scene.add(worldAxes);
+
+/* 棒子：板子坐标 X 指向棒尖 */
+const stick = new THREE.Group();
+scene.add(stick);
+
+const bodyMat = new THREE.MeshStandardMaterial({color:0x2d333b, metalness:.2, roughness:.6});
+const body = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.22, 0.5), bodyMat);
+stick.add(body);
+
+/* 板子正面：一块绿色 PCB */
+const pcb = new THREE.Mesh(new THREE.BoxGeometry(1.1,0.04,0.42),
+  new THREE.MeshStandardMaterial({color:0x1f6f43, roughness:.7}));
+pcb.position.set(-0.4, 0.13, 0); stick.add(pcb);
+
+/* 棒尖发光 */
+const tipMat = new THREE.MeshStandardMaterial({color:0xffd166, emissive:0xffaa00, emissiveIntensity:.6});
+const tip = new THREE.Mesh(new THREE.SphereGeometry(0.18, 24, 16), tipMat);
+tip.position.x = 1.35; stick.add(tip);
+
+/* 机体坐标轴：红 X(棒尖) 绿 Y 蓝 Z */
+function arrow(dir, color, len=1.0){
+  const a = new THREE.ArrowHelper(dir, new THREE.Vector3(0,0,0), len, color, 0.16, 0.09);
+  stick.add(a); return a;
+}
+arrow(new THREE.Vector3(1,0,0), 0xff6b6b, 1.9);
+arrow(new THREE.Vector3(0,1,0), 0x51cf66, 0.9);
+arrow(new THREE.Vector3(0,0,1), 0x4dabf7, 0.9);
+
+/* 棒尖轨迹 */
+const TRAIL = 90;
+const trailPos = new Float32Array(TRAIL*3);
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPos,3));
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color:0xffd166, transparent:true, opacity:.55}));
+scene.add(trail);
+let trailN = 0;
+
+/* 简易轨道相机（不依赖 OrbitControls） */
+let camR = 6, camTheta = 0.9, camPhi = 1.05;
+function placeCam(){
+  camera.position.set(camR*Math.sin(camPhi)*Math.cos(camTheta), camR*Math.cos(camPhi), camR*Math.sin(camPhi)*Math.sin(camTheta));
+  camera.lookAt(0,0,0);
+}
+placeCam();
+let drag=null;
+renderer.domElement.addEventListener("pointerdown",e=>{drag={x:e.clientX,y:e.clientY,t:camTheta,p:camPhi};renderer.domElement.setPointerCapture(e.pointerId)});
+renderer.domElement.addEventListener("pointermove",e=>{ if(!drag)return;
+  camTheta = drag.t + (e.clientX-drag.x)*0.008;
+  camPhi = Math.min(Math.max(drag.p - (e.clientY-drag.y)*0.008, 0.15), 3.0); placeCam(); });
+renderer.domElement.addEventListener("pointerup",()=>drag=null);
+renderer.domElement.addEventListener("wheel",e=>{e.preventDefault(); camR=Math.min(Math.max(camR*(1+e.deltaY*0.001),2.5),15); placeCam();},{passive:false});
+
+function resize(){
+  const w=view.clientWidth, h=view.clientHeight;
+  renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(view); resize();
+
+/*
+ * 坐标换算：传感器 (x,y,z) 右手系，z 朝上。
+ * three.js 默认 y 朝上，所以把 传感器z -> three y，传感器y -> three -z。
+ * roll 绕传感器 x，pitch 绕传感器 y，yaw 绕传感器 z。
+ */
+const target = new THREE.Quaternion();
+/*
+ * 传感器坐标 -> three 坐标 的基变换矩阵：
+ *   传感器X -> three X
+ *   传感器Z -> three Y   (传感器 z 朝上，three y 朝上)
+ *   传感器Y -> three -Z
+ * 行列式为 +1，是纯旋转。用它把传感器姿态 R 变成 three 里的姿态：
+ *   R_three = B · R_sensor · Bᵀ
+ */
+const B  = new THREE.Matrix4().set(
+   1, 0, 0, 0,
+   0, 0, 1, 0,
+   0,-1, 0, 0,
+   0, 0, 0, 1);
+const Bt = B.clone().transpose();
+const Rs = new THREE.Matrix4();
+const Tmp = new THREE.Matrix4();
+const d2r = Math.PI / 180;
+
+function setRPY(r, p, y){
+  // R_sensor = Rz(yaw) · Ry(pitch) · Rx(roll)，传感器为 Z 朝上右手系
+  Rs.makeRotationZ(y * d2r);
+  Tmp.makeRotationY(p * d2r); Rs.multiply(Tmp);
+  Tmp.makeRotationX(r * d2r); Rs.multiply(Tmp);
+  // 换到 three 坐标系
+  Tmp.copy(B).multiply(Rs).multiply(Bt);
+  target.setFromRotationMatrix(Tmp);
+}
+
+/* ---------------- 曲线 ---------------- */
+const N = 300;   // 50 Hz × 6 s
+function mkPlot(id){
+  const c=document.getElementById(id), ctx=c.getContext("2d");
+  const buf=[new Float32Array(N),new Float32Array(N),new Float32Array(N)];
+  return {c,ctx,buf,i:0,n:0};
+}
+const PA=mkPlot("plotA"), PG=mkPlot("plotG");
+function push(P,v){ for(let k=0;k<3;k++) P.buf[k][P.i]=v[k]; P.i=(P.i+1)%N; P.n=Math.min(P.n+1,N); }
+function draw(P, fixed){
+  const {c,ctx,buf}=P; const dpr=Math.min(devicePixelRatio,2);
+  const W=c.clientWidth, H=c.clientHeight;
+  if(c.width!==W*dpr){c.width=W*dpr;c.height=H*dpr;}
+  ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+  let lim=fixed;
+  if(!lim){ let m=20; for(let k=0;k<3;k++)for(let j=0;j<P.n;j++)m=Math.max(m,Math.abs(buf[k][j])); lim=Math.ceil(m/50)*50; }
+  ctx.strokeStyle="#30363d"; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(0,H/2); ctx.lineTo(W,H/2); ctx.stroke();
+  ctx.fillStyle="#8b949e"; ctx.font="10px ui-monospace,Menlo,monospace"; ctx.fillText("+"+lim,3,10); ctx.fillText("-"+lim,3,H-3);
+  const cols=["#ff6b6b","#51cf66","#4dabf7"];
+  for(let k=0;k<3;k++){
+    ctx.strokeStyle=cols[k]; ctx.lineWidth=1.4; ctx.beginPath();
+    for(let j=0;j<P.n;j++){
+      const idx=(P.i-P.n+j+N)%N; const x=j/(N-1)*W; const y=H/2 - buf[k][idx]/lim*(H/2-2);
+      j?ctx.lineTo(x,y):ctx.moveTo(x,y);
+    }
+    ctx.stroke();
+  }
+}
+
+/* ---------------- 数据流 ---------------- */
+const $=id=>document.getElementById(id);
+let paused=false, peak=0, lastPeakT=0;
+
+function setConn(ok, text){ $("dot").className="dot "+(ok?"ok":"bad"); $("conn").textContent=text; }
+
+const es = new EventSource("/events");
+es.onopen = ()=>setConn(true,"已连接");
+es.onerror = ()=>setConn(false,"断开，重连中…");
+es.onmessage = ev=>{
+  const m = JSON.parse(ev.data);
+  if(m.type==="status"){
+    $("chip").textContent = "芯片 " + (m.chip||"—");
+    if(m.port) setConn(m.connected, (m.connected?"串口 ":"串口断开 ")+m.port.replace("/dev/cu.",""));
+    return;
+  }
+  if(m.type==="calib"){ return; }
+  if(m.type!=="imu") return;
+
+  const [ax,ay,az]=m.a, [gx,gy,gz]=m.g, [r,p,y]=m.rpy;
+  $("ax").textContent=ax.toFixed(3); $("ay").textContent=ay.toFixed(3); $("az").textContent=az.toFixed(3);
+  $("gx").textContent=gx.toFixed(1); $("gy").textContent=gy.toFixed(1); $("gz").textContent=gz.toFixed(1);
+  $("hR").textContent=r.toFixed(1); $("hP").textContent=p.toFixed(1); $("hY").textContent=y.toFixed(1);
+  $("hA").textContent=m.anorm.toFixed(2);
+  $("rate").textContent=m.rate.toFixed(0); $("seq").textContent=m.seq;
+  $("calib").classList.toggle("on", !!m.calibrating);
+
+  const w=Math.hypot(gx,gy,gz); const now=performance.now();
+  if(w>peak || now-lastPeakT>2500){ peak=w; lastPeakT=now; }
+  $("wmag").textContent=w.toFixed(0); $("wpeak").textContent=peak.toFixed(0);
+  $("wbar").style.width=Math.min(w/600*100,100)+"%";
+  $("wbar").style.background = w>300?"var(--bad)":w>100?"var(--warn)":"var(--ok)";
+
+  if(!paused){ push(PA,[ax,ay,az]); push(PG,[gx,gy,gz]); }
+  setRPY(r,p,y);
+};
+
+/* ---------------- 控制 ---------------- */
+async function post(path){ try{ await fetch(path,{method:"POST"}); }catch(e){} }
+$("btnCalib").onclick=()=>post("/calib");
+$("btnYaw").onclick=()=>post("/reset_yaw");
+$("btnPause").onclick=()=>{ paused=!paused; $("btnPause").firstChild.textContent=paused?"继续曲线":"暂停曲线"; };
+addEventListener("keydown",e=>{
+  if(e.key==="c"||e.key==="C") post("/calib");
+  else if(e.key==="r"||e.key==="R") post("/reset_yaw");
+  else if(e.code==="Space"){ e.preventDefault(); $("btnPause").click(); }
+});
+
+/* ---------------- 渲染循环 ---------------- */
+const tipWorld = new THREE.Vector3();
+function loop(){
+  stick.quaternion.slerp(target, 0.35);   // 平滑一点，50 Hz 也不卡顿
+  tip.getWorldPosition(tipWorld);
+  if(trailN<TRAIL){ trailN++; }
+  trailPos.copyWithin(0,3,TRAIL*3);
+  trailPos[TRAIL*3-3]=tipWorld.x; trailPos[TRAIL*3-2]=tipWorld.y; trailPos[TRAIL*3-1]=tipWorld.z;
+  trailGeo.setDrawRange(TRAIL-trailN, trailN);
+  trailGeo.attributes.position.needsUpdate=true;
+  draw(PA,2); draw(PG,0);
+  renderer.render(scene,camera);
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>

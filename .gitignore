@@ -1,0 +1,8 @@
+# 画廊主文件由两个分片在首次启动时重组，不入库
+前端设计/imu_gallery.html
+
+.venv/
+__pycache__/
+*.pyc
+.pio/
+*.log

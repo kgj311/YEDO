@@ -3,9 +3,15 @@
 *.part1 binary
 *.part2 binary
 *.jpg binary
+*.png binary
 *.whl binary
 *.zip binary
 *.splat binary
+*.step binary
+*.stp binary
+*.mp4 binary
+*.pptx binary
+*.pdf binary
 
 # 启动器与脚本的换行约定
 *.cmd text eol=crlf
